@@ -11,6 +11,7 @@
 #include <linux/version.h>
 #include <asm/errno.h>
 #include <linux/jiffies.h>
+#include <linux/workqueue.h>
 
 #define DEVICE_NAME "gpio_led"
 #define GPIO_BASE 512
@@ -25,6 +26,16 @@ static unsigned int irq_number; // Used to store the converted IRQ number
 static bool led_state = 0; // Record whether the LED is currently on or off
 static unsigned long last_interrupt_time = 0;
 
+void change_state(struct work_struct *work) {
+    led_state ^= 1;
+    gpio_set_value(GPIO_LED, led_state);
+    enable_irq(irq_number);
+    printk(KERN_INFO "GPIO_TEST: Interrupt triggered! LED state: %d\n", led_state);
+    printk(KERN_INFO "Worker context: %s, PID: %d\n", current->comm, current->pid);
+}
+
+DECLARE_WORK(wrq, change_state);
+
 /**
  *  Interrupt Service Routine 
  *  When a touch sensor is pressed and an interrupt is triggered, 
@@ -37,11 +48,9 @@ static irqreturn_t gpio_irq_handler(int irq, void *dev_id) {
     }
 
     last_interrupt_time = jiffies;
-
-    led_state ^= 1;
-    gpio_set_value(GPIO_LED, led_state);
-    printk(KERN_INFO "GPIO_TEST: Interrupt triggered! LED state: %d\n", led_state);
-
+    disable_irq_nosync(irq); //Don't use disable irq, it may cause deadlock.
+    printk(KERN_INFO "Current context: %s, PID: %d\n", current->comm, current->pid);
+    schedule_work(&wrq);
     return IRQ_HANDLED;
 }
 
@@ -58,6 +67,12 @@ static int __init gpio_init(void) {
         return -EBUSY;
     }
     gpio_direction_output(GPIO_LED, 0);
+
+    if(!gpio_is_valid(GPIO_TOUCH)) {
+        printk(KERN_ERR "Invalid GPIO pin");
+        gpio_free(GPIO_LED);
+        return -ENODEV;
+    }
 
     if(gpio_request(GPIO_TOUCH, "touch") < 0) {
         printk(KERN_ERR "Failed to request GPIO TOUCH\n");
@@ -83,6 +98,8 @@ static int __init gpio_init(void) {
 static void __exit gpio_exit(void) {
     printk(KERN_INFO "GPIO_TEST: Exiting...\n");
 
+    cancel_work_sync(&wrq);
+
     free_irq(irq_number, NULL);
     gpio_set_value(GPIO_LED, 0);
     gpio_free(GPIO_LED);
@@ -91,8 +108,3 @@ static void __exit gpio_exit(void) {
 
 module_init(gpio_init);
 module_exit(gpio_exit);
-
-
- 
-
-
